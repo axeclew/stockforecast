@@ -17,7 +17,7 @@ forecast:
 	stockforecast forecast --ticker SPY --days 5 --model ensemble --out results/forecast.csv
 
 api:
-	uvicorn app.api:app --reload --port 8000
+	uvicorn app.api:app --reload --port 8001
 
 docker:
 	docker build -t stockforecast .

@@ -73,17 +73,19 @@ stockforecast models
 ## API and dashboard
 
 ```bash
-uvicorn app.api:app --reload
+uvicorn app.api:app --reload --port 8001
 ```
 
-Open <http://127.0.0.1:8000> for the dashboard. Example API calls:
+Open <http://127.0.0.1:8001> for the dashboard. Port 8000 is conventional, but
+use 8001 (or another free port) if something else already owns 8000. Example
+API calls:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8000/api/forecast \
+curl -s -X POST http://127.0.0.1:8001/api/forecast \
   -H 'Content-Type: application/json' \
   -d '{"ticker":"SPY","days":5,"model":"ensemble"}'
 
-curl -s "http://127.0.0.1:8000/api/backtest/SPY?model=ridge&test_days=750" | jq '.metrics'
+curl -s "http://127.0.0.1:8001/api/backtest/SPY?model=ridge&test_days=750" | jq '.metrics'
 ```
 
 `POST /api/train` fits and persists a model; `POST /api/forecast` trains one
@@ -164,11 +166,31 @@ What this says:
   meaning their predictions add variance rather than remove it. Their strategies
   trade often and trail buy-and-hold on CAGR and Sharpe.
 - This is one 750-session window, i.e. one broad market regime. The
-  cross-ticker run below is a sanity check, not a significance test.
+  cross-ticker check below is a sanity check, not a significance test.
 
-A few points of difference is within noise. The constant `mean` model's
-accuracy is largely the share of up days in each test window. Reproduce the
-cross-ticker matrix with:
+### Cross-ticker check
+
+Same setup with 504-session test windows, 1,000-session initial training,
+21-session refits, and 5 bps costs:
+
+| ticker | naive | mean | AR(1) | ridge | HGB | ensemble |
+|---|---:|---:|---:|---:|---:|---:|
+| AAPL | — | 52.6% | 47.8% | 48.8% | 49.0% | 49.2% |
+| JPM | — | 55.2% | 54.0% | 51.8% | 49.6% | 53.4% |
+| MSFT | — | 51.2% | 51.4% | 51.6% | 48.8% | 47.8% |
+| NVDA | — | 50.4% | 51.0% | 49.6% | 51.6% | 52.0% |
+| SPY | — | 53.4% | 50.8% | 48.0% | 50.6% | 47.8% |
+
+Averaged across tickers: mean 52.5%, AR(1) 51.0%, ensemble 50.0%, ridge
+50.0%, and HGB 49.9%. Naive is omitted because a zero return has no sign to
+score; its RMSE is the persistence baseline.
+
+The `mean` model is effectively always-long, so its number is mostly each
+window's up-day rate, not forecast skill. Learned models range from 47.8% to
+54.0%, with no consistent edge; a few points is within noise. Full metrics are
+in `results/cross_section.csv`.
+
+Reproduce the matrix with:
 
 ```bash
 python scripts/run_experiment.py \
