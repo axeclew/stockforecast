@@ -127,12 +127,17 @@ def walk_forward(
     initial_train: int = 1000,
     refit_every: int = 21,
     cost_bps: float = 5.0,
+    folds: int = 1,
 ) -> BacktestResult:
     """Run an expanding-window walk-forward backtest.
 
     The first ``initial_train`` rows are used to fit the initial model. The
     test set is the final ``test_days`` rows. The model is refit every
     ``refit_every`` steps using only data available before each prediction.
+
+    ``folds`` splits the test window into contiguous blocks for reporting.
+    It does not change model fitting or predictions; it only adds a ``fold``
+    column and enables per-fold metrics.
     """
 
     if model_name not in MODEL_NAMES:
@@ -143,6 +148,8 @@ def walk_forward(
         raise ValueError("initial_train must be positive.")
     if refit_every <= 0:
         raise ValueError("refit_every must be positive.")
+    if folds <= 0:
+        raise ValueError("folds must be positive.")
 
     data = build_dataset(df)
     if start is not None:
@@ -178,6 +185,8 @@ def walk_forward(
         index=data.index[test_start:],
     )
     pred_df.index.name = "date"
+    fold_ids = np.minimum(np.arange(test_days) * folds // test_days, folds - 1) + 1
+    pred_df["fold"] = fold_ids
 
     metrics = metrics_from_predictions(pred_df, cost_bps=cost_bps)
     return BacktestResult(
@@ -186,6 +195,45 @@ def walk_forward(
         predictions=pred_df,
         metrics=metrics,
     )
+
+
+def fold_metrics(result: BacktestResult) -> pd.DataFrame:
+    """Score each contiguous fold in a backtest separately."""
+
+    if "fold" not in result.predictions.columns:
+        return pd.DataFrame()
+    rows = []
+    for fold, group in result.predictions.groupby("fold", sort=True):
+        metrics = metrics_from_predictions(group, cost_bps=result.metrics["cost_bps"])
+        rows.append(
+            {
+                "fold": int(fold),
+                "start": group.index[0].date().isoformat(),
+                "end": group.index[-1].date().isoformat(),
+                **metrics,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def fold_summary(fold_df: pd.DataFrame) -> dict:
+    """Aggregate fold-level directional accuracy and error into one row."""
+
+    if fold_df.empty:
+        return {}
+
+    directional = fold_df["directional_accuracy"].dropna()
+    return {
+        "n_folds": int(len(fold_df)),
+        "directional_accuracy_mean": float(directional.mean()) if len(directional) else None,
+        "directional_accuracy_std": (
+            float(directional.std(ddof=1)) if len(directional) > 1 else 0.0
+        ),
+        "directional_accuracy_min": float(directional.min()) if len(directional) else None,
+        "directional_accuracy_max": float(directional.max()) if len(directional) else None,
+        "rmse_bp_mean": float(fold_df["rmse_bp"].mean()),
+        "strategy_cagr_mean": float(fold_df["strategy_cagr"].mean()),
+    }
 
 
 def compare_models(

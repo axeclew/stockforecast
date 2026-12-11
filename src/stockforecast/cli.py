@@ -23,7 +23,7 @@ from .config import (
     ensure_dirs,
 )
 from .data import DataError, get_prices
-from .evaluate import walk_forward
+from .evaluate import fold_metrics, fold_summary, walk_forward
 from .forecast import fit_and_save_model, run_forecast
 from .models import MODEL_DESCRIPTIONS, MODEL_NAMES, get_model
 from .report import save_backtest_plot
@@ -73,6 +73,12 @@ def _build_parser() -> argparse.ArgumentParser:
     backtest.add_argument("--test-days", type=int, default=DEFAULT_TEST_DAYS)
     backtest.add_argument("--initial-train", type=int, default=DEFAULT_INITIAL_TRAIN)
     backtest.add_argument("--refit-every", type=int, default=DEFAULT_REFIT_EVERY)
+    backtest.add_argument(
+        "--folds",
+        type=int,
+        default=1,
+        help="Split the test window into N contiguous folds for robustness reporting",
+    )
     backtest.add_argument("--cost-bps", type=float, default=DEFAULT_COST_BPS)
     backtest.add_argument(
         "--models",
@@ -139,6 +145,7 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
             initial_train=args.initial_train,
             refit_every=args.refit_every,
             cost_bps=args.cost_bps,
+            folds=args.folds,
         )
         for name in models
     ]
@@ -185,6 +192,34 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
         "with costs applied to position changes."
     )
 
+    fold_analysis = None
+    if args.folds > 1:
+        fold_analysis = {}
+        print(
+            f"\nFold robustness ({args.folds} contiguous test folds, "
+            "predictions unchanged):"
+        )
+        header = (
+            f"{'model':<10} {'mean':>7} {'std':>7} {'min':>7} {'max':>7} {'folds':>6}"
+        )
+        print(header)
+        print("-" * len(header))
+        for result in results:
+            folds = fold_metrics(result)
+            summary = fold_summary(folds)
+            fold_analysis[result.model] = {
+                "summary": summary,
+                "folds": folds.to_dict("records"),
+            }
+            print(
+                f"{result.model:<10} "
+                f"{_fmt(summary.get('directional_accuracy_mean'), 3):>7} "
+                f"{_fmt(summary.get('directional_accuracy_std'), 3):>7} "
+                f"{_fmt(summary.get('directional_accuracy_min'), 3):>7} "
+                f"{_fmt(summary.get('directional_accuracy_max'), 3):>7} "
+                f"{summary.get('n_folds', 0):>6}"
+            )
+
     if args.json:
         payload = {
             "generated_at": datetime.now(UTC).isoformat(),
@@ -196,8 +231,10 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
                 "refit_every": args.refit_every,
                 "cost_bps": args.cost_bps,
                 "models": models,
+                "folds": args.folds,
             },
             "results": {result.model: result.metrics for result in results},
+            "fold_analysis": fold_analysis,
         }
         path = Path(args.json)
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -76,3 +76,36 @@ def test_forecast_cli_with_local_csv(tmp_path, prices):
 
 def test_models_command_lists_all_models():
     assert main(["models"]) == 0
+
+
+def test_backtest_cli_folds_write_fold_analysis(tmp_path, prices):
+    csv_path = _write_prices(tmp_path, prices)
+    json_path = tmp_path / "folds.json"
+
+    exit_code = main(
+        [
+            "backtest",
+            "--csv",
+            str(csv_path),
+            "--ticker",
+            "TEST",
+            "--test-days",
+            "120",
+            "--initial-train",
+            "200",
+            "--refit-every",
+            "20",
+            "--models",
+            "ridge",
+            "--folds",
+            "4",
+            "--json",
+            str(json_path),
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(json_path.read_text())
+    assert payload["parameters"]["folds"] == 4
+    assert len(payload["fold_analysis"]["ridge"]["folds"]) == 4
+    assert payload["fold_analysis"]["ridge"]["summary"]["n_folds"] == 4

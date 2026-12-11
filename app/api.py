@@ -21,7 +21,7 @@ from stockforecast.config import (
 from stockforecast.data import DataError, get_prices
 from stockforecast.evaluate import walk_forward
 from stockforecast.forecast import fit_and_save_model, run_forecast
-from stockforecast.models import MODEL_NAMES
+from stockforecast.models import MODEL_NAMES, get_model
 from stockforecast.report import backtest_png
 
 ensure_dirs()
@@ -151,6 +151,59 @@ def backtest(
         "model": params.model,
         "parameters": params.model_dump(),
         "metrics": result.metrics,
+    }
+
+
+@app.get("/api/compare/{ticker}")
+def model_comparison(
+    ticker: str,
+    start: str = DEFAULT_START,
+    test_days: int = Query(default=DEFAULT_TEST_DAYS, ge=10, le=3000),
+    initial_train: int = Query(default=DEFAULT_INITIAL_TRAIN, ge=50),
+    refit_every: int = Query(default=21, ge=1),
+    cost_bps: float = Query(default=DEFAULT_COST_BPS, ge=0, le=100),
+    models: str = "naive,mean,ar1,ridge,hgb,ensemble",
+) -> dict[str, Any]:
+    """Backtest several models on identical folds for one ticker."""
+
+    names = [item.strip() for item in models.split(",") if item.strip()]
+    if not names:
+        raise HTTPException(status_code=400, detail="At least one model is required.")
+    for name in names:
+        try:
+            get_model(name)
+        except ValueError as exc:
+            raise _error(exc) from exc
+
+    try:
+        data = get_prices(ticker=ticker, start=start)
+        results = [
+            walk_forward(
+                data,
+                name,
+                ticker=ticker,
+                start=start,
+                test_days=test_days,
+                initial_train=initial_train,
+                refit_every=refit_every,
+                cost_bps=cost_bps,
+            )
+            for name in names
+        ]
+    except (DataError, ValueError) as exc:
+        raise _error(exc) from exc
+
+    return {
+        "ticker": ticker.upper(),
+        "parameters": {
+            "start": start,
+            "test_days": test_days,
+            "initial_train": initial_train,
+            "refit_every": refit_every,
+            "cost_bps": cost_bps,
+            "models": names,
+        },
+        "models": [{"model": result.model, **result.metrics} for result in results],
     }
 
 
@@ -324,6 +377,20 @@ DASHBOARD_HTML = """<!doctype html>
     </section>
   </div>
 
+  <section class="card">
+    <h2>Model comparison</h2>
+    <p class="muted">Same 750-session test window for every model. Edge is directional accuracy minus the up-day rate; positive means the model beat always-long.</p>
+    <button id="compare">Compare all models</button>
+    <span id="compare-status" class="status">Not run yet.</span>
+    <div class="table-wrap" style="margin-top:14px">
+      <table>
+        <thead><tr><th>Model</th><th>Direction</th><th>Edge</th><th>RMSE (bp)</th><th>Strat CAGR</th><th>BH CAGR</th><th>Sharpe</th></tr></thead>
+        <tbody id="compare-body"><tr><td colspan="7" class="muted">Click compare to run all models.</td></tr></tbody>
+      </table>
+    </div>
+    <p class="note">Naive has no directional score because a zero return has no sign. The dashboard compares six models; random forest is available via the API.</p>
+  </section>
+
   <footer>
     Data: Yahoo Finance via yfinance. Models are fitted on daily log returns and evaluated out of sample.
     Past performance does not guarantee future results.
@@ -432,7 +499,48 @@ DASHBOARD_HTML = """<!doctype html>
       .join("");
   }
 
+  async function loadCompare() {
+    const button = document.getElementById("compare");
+    button.disabled = true;
+    setStatus(`Comparing models for ${state.ticker}…`);
+    try {
+      const response = await fetch(
+        `/api/compare/${encodeURIComponent(state.ticker)}?test_days=750&initial_train=1000`
+      );
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+      renderCompare(payload.models);
+      setStatus(`Compared ${payload.models.length} models for ${state.ticker}.`);
+    } catch (error) {
+      setStatus(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function renderCompare(rows) {
+    const sorted = rows.slice().sort((a, b) => {
+      const ae = a.directional_edge_vs_always_long;
+      const be = b.directional_edge_vs_always_long;
+      if (ae === null || ae === undefined) return 1;
+      if (be === null || be === undefined) return -1;
+      return be - ae;
+    });
+    document.getElementById("compare-body").innerHTML = sorted.map((m) => {
+      const direction = m.directional_accuracy === null
+        ? "—"
+        : Number(m.directional_accuracy).toFixed(3);
+      const edge = m.directional_edge_vs_always_long;
+      const edgeText = edge === null || edge === undefined
+        ? "—"
+        : `${edge >= 0 ? "+" : ""}${(edge * 100).toFixed(1)} pts`;
+      const edgeClass = edge === null || edge === undefined ? "" : edge >= 0 ? "pos" : "neg";
+      return `<tr><td>${m.model}</td><td>${direction}</td><td><span class="${edgeClass}">${edgeText}</span></td><td>${Number(m.rmse_bp).toFixed(1)}</td><td>${(m.strategy_cagr * 100).toFixed(2)}%</td><td>${(m.buy_hold_cagr * 100).toFixed(2)}%</td><td>${Number(m.strategy_sharpe).toFixed(2)}</td></tr>`;
+    }).join("");
+  }
+
   document.getElementById("run").addEventListener("click", runForecast);
+  document.getElementById("compare").addEventListener("click", loadCompare);
   document.getElementById("ticker").addEventListener("keydown", (event) => {
     if (event.key === "Enter") runForecast();
   });

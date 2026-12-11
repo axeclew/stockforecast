@@ -4,7 +4,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from stockforecast.evaluate import compare_models, metrics_from_predictions, walk_forward
+from stockforecast.evaluate import (
+    compare_models,
+    fold_metrics,
+    fold_summary,
+    metrics_from_predictions,
+    walk_forward,
+)
 
 
 def test_walk_forward_output_and_metrics(prices):
@@ -73,3 +79,25 @@ def test_metrics_perfect_predictions():
 def test_walk_forward_requires_enough_history(prices):
     with pytest.raises(ValueError, match="Not enough observations"):
         walk_forward(prices, "ridge", test_days=400, initial_train=300)
+
+
+def test_walk_forward_folds_are_contiguous_and_scored(prices):
+    result = walk_forward(
+        prices,
+        "ridge",
+        test_days=120,
+        initial_train=200,
+        refit_every=20,
+        folds=4,
+    )
+
+    assert set(result.predictions["fold"]) == {1, 2, 3, 4}
+    folds = fold_metrics(result)
+    assert len(folds) == 4
+    assert folds["n_observations"].sum() == 120
+    assert folds["fold"].is_unique
+
+    summary = fold_summary(folds)
+    assert summary["n_folds"] == 4
+    assert 0.0 <= summary["directional_accuracy_mean"] <= 1.0
+    assert summary["rmse_bp_mean"] > 0
