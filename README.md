@@ -274,5 +274,3 @@ ruff on Python 3.11 and 3.12.
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
-Main contributor: [Rishi K](https://github.com/axeclew).
